@@ -24,7 +24,7 @@ SHORT_LOG = True
 
 SMIME_PROTOCOL_NAMESPACE = ':#Microsoft.Exchange.Clients.BrowserExtension.Smime'
 SMIME_CONTROL_NAMESPACE  = ':#Microsoft.Exchange.Clients.Smime'
-SMIME_CONTROL_VERSION    = '4.0700.19.19.814.1'
+SMIME_CONTROL_VERSION    = '4.0800.20.21.804.1'
 
 MAX_DOWNLOAD_MESSAGE_SIZE = 100000
 
