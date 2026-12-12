@@ -326,6 +326,30 @@ def insert_newlines(string, every=64):
         lines.append(string[i:i+every])
     return '\r\n'.join(lines)
 
+def load_signing_cert():
+    publicKeyData = ""
+    if(jsonConfig['key-id']):
+        command = ['pkcs15-tool', '--read-public-key', jsonConfig['key-id']]
+        proc = subprocess.Popen(command,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.PIPE
+        )
+        log('!!! pkcs15-tool started')
+        output = proc.communicate()
+        strError = output[1].decode('utf-8')
+        if(strError.strip() != ''):
+            log('!!! PKCS15 stderr: ' + strError)
+
+        if(proc.returncode != 0):
+            raise DecryptionException('Unable to read public key')
+
+        publicKeyData = output[0].decode(errors="replace")
+    else:
+        with open(jsonConfig['private-key'], 'rb') as f:
+            publicKeyData = f.read()
+
+    cert = x509.load_pem_x509_certificate(publicKeyData, default_backend())
+    return cert
+
 waiting_snake = {}
 def handle_owa_message(message):
     msg = json.loads(message)
@@ -564,27 +588,7 @@ def handle_partial_data(type, message):
 
         # request to return signing cert
         if(msg['__type'] == 'GetSigningCertificateParams'+SMIME_PROTOCOL_NAMESPACE):
-            publicKeyData = ""
-            if(jsonConfig['key-id']):
-                command = ['pkcs15-tool', '--read-public-key', jsonConfig['key-id']]
-                proc = subprocess.Popen(command,
-                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.PIPE
-                )
-                log('!!! pkcs15-tool started')
-                output = proc.communicate()
-                strError = output[1].decode('utf-8')
-                if(strError.strip() != ''):
-                    log('!!! PKCS15 stderr: ' + strError)
-
-                if(proc.returncode != 0):
-                    raise DecryptionException('Unable to read public key')
-
-                publicKeyData = output[0].decode(errors="replace")
-            else:
-                with open(jsonConfig['private-key'], 'rb') as f:
-                    publicKeyData = f.read()
-
-            cert = x509.load_pem_x509_certificate(publicKeyData, default_backend())
+            cert = load_signing_cert()
             fetch_partial_data = json.dumps({
                 "Data": base64.b64encode(cert.public_bytes(Encoding.DER)).decode('utf-8'),
                 "ErrorCode": 0
@@ -609,6 +613,17 @@ def handle_partial_data(type, message):
                     encryption_certs.append(
                         '-----BEGIN CERTIFICATE-----\n'+raw_cert+'\n-----END CERTIFICATE-----\n'
                     )
+
+            # Exchange Online sends no SigningCertificate, only SmimeType (values from OWA's code):
+            # 6 = encrypt, 10/11 = sign (opaque/clear), 12/14 = sign+encrypt (14 = triple wrap)
+            smime_type = msg.get('SmimeType')
+            if(smime_type in (10, 11, 12, 14) and not signing_cert):
+                signing_cert = load_signing_cert().public_bytes(Encoding.PEM).decode('ascii')
+            if(smime_type in (6, 12, 14) and not encryption_certs):
+                # never fall back to a signed-only message when encryption was requested
+                log('Encryption requested but no recipient certificates given, aborting!')
+                fetch_partial_data = json.dumps({"Data": None, "ErrorCode": 16}) # CannotEncrypt
+                return
 
             # compile body
             boundary = generate_id()
@@ -667,6 +682,7 @@ def handle_partial_data(type, message):
                 ]
             else:
                 log('No signing cert and no encryption cert given, aborting!')
+                fetch_partial_data = json.dumps({"Data": None, "ErrorCode": 17}) # CannotSign
                 return
 
             # add headers and hand over to OWA
